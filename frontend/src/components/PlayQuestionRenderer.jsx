@@ -29,8 +29,10 @@ import {
   X,
 } from 'lucide-react';
 import {
+  evaluateDragDropSlots,
   getOptionLabel,
   getStatementLetter,
+  parseColumnDragDropBlocks,
   parseDragDropTemplate,
   parseTrueFalseInput,
 } from '../utils/shuffle';
@@ -255,6 +257,9 @@ function DroppableBlankSlot({
   disabled,
   isRevealed,
   expectedWord,
+  isCorrectOverride = null,
+  fullWidth = false,
+  placeholderLabel = null,
   onClearSlot,
 }) {
   const { setNodeRef, isOver } = useDroppable({
@@ -275,8 +280,13 @@ function DroppableBlankSlot({
 
   const isCorrectBlank =
     isRevealed &&
-    placedToken &&
-    placedToken.text.trim().toLowerCase() === (expectedWord || '').trim().toLowerCase();
+    (isCorrectOverride !== null
+      ? Boolean(isCorrectOverride)
+      : Boolean(
+          placedToken &&
+            placedToken.text.trim().toLowerCase() ===
+              (expectedWord || '').trim().toLowerCase()
+        ));
 
   let slotStyle = 'border-dashed border-indigo-300 bg-indigo-50/50 text-indigo-500';
   if (isRevealed) {
@@ -290,10 +300,18 @@ function DroppableBlankSlot({
   }
 
   return (
-    <span className="mx-2 my-1 inline-flex items-center align-middle">
+    <span
+      className={
+        fullWidth
+          ? 'flex w-full flex-col gap-1.5'
+          : 'mx-2 my-1 inline-flex items-center align-middle'
+      }
+    >
       <span
         ref={setNodeRef}
-        className={`inline-flex min-h-12 min-w-36 items-center justify-center rounded-xl border-2 px-5 py-2.5 text-base font-semibold transition hover:border-indigo-400 ${slotStyle}`}
+        className={`inline-flex min-h-12 items-center justify-center rounded-xl border-2 px-4 py-2.5 text-base font-semibold transition hover:border-indigo-400 ${
+          fullWidth ? 'w-full text-left justify-between' : 'min-w-36 px-5'
+        } ${slotStyle}`}
       >
         {placedToken ? (
           <span
@@ -302,20 +320,26 @@ function DroppableBlankSlot({
             {...(!disabled ? listeners : {})}
             onClick={() => !disabled && onClearSlot(blankIndex)}
             title={!disabled ? 'Kéo đi nơi khác hoặc click để trả về kho từ' : undefined}
-            className={`inline-flex items-center gap-2 ${
+            className={`inline-flex w-full items-center justify-between gap-2 ${
               disabled ? '' : 'cursor-pointer'
             } ${isDragging ? 'opacity-40' : ''}`}
           >
-            <span>{placedToken.text}</span>
-            {!disabled && <X className="h-4 w-4 opacity-80 hover:opacity-100" />}
+            <span className="leading-snug">{placedToken.text}</span>
+            {!disabled && <X className="h-4 w-4 shrink-0 opacity-80 hover:opacity-100" />}
           </span>
         ) : (
-          <span className="text-base font-medium opacity-80">Ô trống #{blankIndex + 1}</span>
+          <span className="text-sm font-medium opacity-80 sm:text-base">
+            {placeholderLabel || `Ô trống #${blankIndex + 1}`}
+          </span>
         )}
       </span>
 
       {isRevealed && !isCorrectBlank && (
-        <span className="ml-2 inline-flex items-center rounded-xl bg-emerald-600 px-3 py-1.5 text-sm font-bold text-white shadow-xs">
+        <span
+          className={`inline-flex items-center rounded-xl bg-emerald-600 px-3 py-1.5 text-sm font-bold text-white shadow-xs ${
+            fullWidth ? 'self-start' : 'ml-2'
+          }`}
+        >
           Đúng: {expectedWord}
         </span>
       )}
@@ -343,6 +367,14 @@ function DragDropQuestionView({ question, value, onChange, disabled, isRevealed 
     (tok) => !placedIds.has(tok.id)
   );
   const segments = parseDragDropTemplate(question.template || '');
+  const columnBlocks = parseColumnDragDropBlocks(question.template || '', question.groups);
+  const slotEval = isRevealed
+    ? evaluateDragDropSlots(
+        question.blanks || [],
+        placed.map((tok) => tok?.text || ''),
+        question.groups
+      )
+    : null;
 
   const handleDragStart = (event) => {
     setActiveToken(event.active.data?.current?.token || null);
@@ -406,24 +438,74 @@ function DragDropQuestionView({ question, value, onChange, disabled, isRevealed 
       onDragEnd={handleDragEnd}
     >
       <div className="mt-7 space-y-6">
-        {/* Template Sentence with Droppable Blanks */}
-        <div className="rounded-2xl border border-slate-200/90 bg-slate-50/90 p-7 text-xl leading-loose font-medium text-slate-900 md:p-8">
-          {segments.map((seg, idx) =>
-            seg.kind === 'text' ? (
-              <span key={idx}>{seg.value}</span>
-            ) : (
-              <DroppableBlankSlot
-                key={idx}
-                blankIndex={seg.index}
-                placedToken={placed[seg.index] || null}
-                disabled={disabled}
-                isRevealed={isRevealed}
-                expectedWord={question.blanks?.[seg.index] || ''}
-                onClearSlot={handleClearSlot}
-              />
-            )
-          )}
-        </div>
+        {/* Column Board Mode (Kéo thả vào cột) vs Classic Sentence Template */}
+        {columnBlocks ? (
+          <div
+            className={`grid grid-cols-1 gap-4 ${
+              columnBlocks.length >= 3 ? 'md:grid-cols-3' : 'md:grid-cols-2'
+            }`}
+          >
+            {columnBlocks.map((col, colIdx) => (
+              <div
+                key={colIdx}
+                className="flex flex-col rounded-2xl border-2 border-slate-200/90 bg-slate-50/90 p-5"
+              >
+                <div className="mb-3.5 border-b border-slate-200 pb-2.5">
+                  <span className="text-base font-extrabold text-slate-900 sm:text-lg">
+                    {col.title}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-3">
+                  {col.indices.map((blankIdx, localPos) => (
+                    <DroppableBlankSlot
+                      key={blankIdx}
+                      blankIndex={blankIdx}
+                      placedToken={placed[blankIdx] || null}
+                      disabled={disabled}
+                      isRevealed={isRevealed}
+                      expectedWord={
+                        slotEval?.slotResults[blankIdx]?.expectedHint ||
+                        question.blanks?.[blankIdx] ||
+                        ''
+                      }
+                      isCorrectOverride={
+                        slotEval ? slotEval.slotResults[blankIdx]?.isCorrect : null
+                      }
+                      fullWidth
+                      placeholderLabel={`Kéo thả thẻ #${localPos + 1} vào đây`}
+                      onClearSlot={handleClearSlot}
+                    />
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="rounded-2xl border border-slate-200/90 bg-slate-50/90 p-7 text-xl leading-loose font-medium whitespace-pre-line text-slate-900 md:p-8">
+            {segments.map((seg, idx) =>
+              seg.kind === 'text' ? (
+                <span key={idx}>{seg.value}</span>
+              ) : (
+                <DroppableBlankSlot
+                  key={idx}
+                  blankIndex={seg.index}
+                  placedToken={placed[seg.index] || null}
+                  disabled={disabled}
+                  isRevealed={isRevealed}
+                  expectedWord={
+                    slotEval?.slotResults[seg.index]?.expectedHint ||
+                    question.blanks?.[seg.index] ||
+                    ''
+                  }
+                  isCorrectOverride={
+                    slotEval ? slotEval.slotResults[seg.index]?.isCorrect : null
+                  }
+                  onClearSlot={handleClearSlot}
+                />
+              )
+            )}
+          </div>
+        )}
 
         {/* Word Bank */}
         <div

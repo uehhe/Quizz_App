@@ -1,7 +1,9 @@
 import { ArrowRight, Check, X } from 'lucide-react';
 import {
+  evaluateDragDropSlots,
   getOptionLabel,
   getStatementLetter,
+  parseColumnDragDropBlocks,
   parseDragDropTemplate,
 } from '../utils/shuffle';
 
@@ -218,30 +220,85 @@ export default function PlayReviewBody({ item }) {
   if (type === 'drag_drop') {
     const template = question.template || question.data_json?.template || '';
     const blanks = question.blanks || question.data_json?.blanks || [];
+    const groups = question.groups || question.data_json?.groups || null;
     const userWords = Array.isArray(user_answer_json) ? user_answer_json : [];
+    const { slotResults } = evaluateDragDropSlots(blanks, userWords, groups);
+    const columnBlocks = parseColumnDragDropBlocks(template, groups);
+
+    if (columnBlocks) {
+      return (
+        <div
+          className={`mt-4 grid grid-cols-1 gap-3 ${
+            columnBlocks.length >= 3 ? 'md:grid-cols-3' : 'md:grid-cols-2'
+          }`}
+        >
+          {columnBlocks.map((col, colIdx) => (
+            <div
+              key={colIdx}
+              className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5"
+            >
+              <p className="mb-2 border-b border-slate-200 pb-1.5 text-xs font-bold text-slate-800">
+                {col.title}
+              </p>
+              <div className="space-y-1.5">
+                {col.indices.map((slotIdx) => {
+                  const userWord = userWords[slotIdx] || '';
+                  const res = slotResults[slotIdx] || {
+                    isCorrect: false,
+                    expectedHint: blanks[slotIdx] || '',
+                  };
+                  return (
+                    <div
+                      key={slotIdx}
+                      className={`flex flex-wrap items-center justify-between gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+                        res.isCorrect
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                          : 'border-rose-200 bg-rose-50 text-rose-900'
+                      }`}
+                    >
+                      <span>{userWord || '(Trống)'}</span>
+                      {res.isCorrect ? (
+                        <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                      ) : (
+                        <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[11px] font-bold text-emerald-800">
+                          Đúng: {res.expectedHint}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      );
+    }
+
     const segments = parseDragDropTemplate(template);
 
     return (
-      <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-sm leading-loose text-slate-900">
+      <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-sm leading-loose whitespace-pre-line text-slate-900">
         {segments.map((seg, idx) => {
           if (seg.kind === 'text') return <span key={idx}>{seg.value}</span>;
           const userWord = userWords[seg.index] || '';
-          const expected = blanks[seg.index] || '';
-          const ok = userWord.trim().toLowerCase() === expected.trim().toLowerCase();
+          const res = slotResults[seg.index] || {
+            isCorrect: false,
+            expectedHint: blanks[seg.index] || '',
+          };
           return (
             <span key={idx} className="mx-1 inline-flex items-center gap-1">
               <span
                 className={`inline-flex items-center rounded-lg px-2.5 py-0.5 text-xs font-bold ${
-                  ok
+                  res.isCorrect
                     ? 'bg-emerald-600 text-white'
                     : 'bg-rose-600 text-white'
                 }`}
               >
                 {userWord || '(Trống)'}
               </span>
-              {!ok && (
+              {!res.isCorrect && (
                 <span className="inline-flex items-center rounded-lg bg-emerald-100 px-2 py-0.5 text-xs font-bold text-emerald-800">
-                  Đúng: {expected}
+                  Đúng: {res.expectedHint}
                 </span>
               )}
             </span>

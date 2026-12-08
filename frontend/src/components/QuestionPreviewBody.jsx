@@ -2,6 +2,7 @@ import { ArrowRight, Check } from 'lucide-react';
 import {
   getOptionLabel,
   getStatementLetter,
+  parseColumnDragDropBlocks,
   parseDragDropTemplate,
 } from '../utils/shuffle';
 
@@ -153,23 +154,51 @@ export default function QuestionPreviewBody({ question }) {
     const segments = parseDragDropTemplate(data.template || '');
     const blanks = data.blanks || [];
     const distractors = data.distractors || [];
+    const columnBlocks = parseColumnDragDropBlocks(data.template || '', data.groups);
 
     return (
       <div className="mt-3.5 space-y-2.5 rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-3.5 text-sm">
-        <p className="leading-relaxed text-slate-800">
-          {segments.map((seg, idx) =>
-            seg.kind === 'text' ? (
-              <span key={idx}>{seg.value}</span>
-            ) : (
-              <span
-                key={idx}
-                className="mx-1 inline-flex items-center rounded-lg bg-emerald-600 px-2.5 py-0.5 text-xs font-bold text-white"
+        {columnBlocks ? (
+          <div
+            className={`grid grid-cols-1 gap-2.5 ${
+              columnBlocks.length >= 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+            }`}
+          >
+            {columnBlocks.map((col, colIdx) => (
+              <div
+                key={colIdx}
+                className="rounded-lg border border-indigo-200/70 bg-white/80 p-2.5"
               >
-                {blanks[seg.index] ?? `{{${seg.index}}}`}
-              </span>
-            )
-          )}
-        </p>
+                <p className="mb-1.5 text-xs font-bold text-indigo-900">{col.title}</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {col.indices.map((blankIdx) => (
+                    <span
+                      key={blankIdx}
+                      className="inline-flex items-center rounded-lg bg-emerald-600 px-2.5 py-0.5 text-xs font-bold text-white"
+                    >
+                      {blanks[blankIdx] ?? `{{${blankIdx}}}`}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="leading-relaxed whitespace-pre-line text-slate-800">
+            {segments.map((seg, idx) =>
+              seg.kind === 'text' ? (
+                <span key={idx}>{seg.value}</span>
+              ) : (
+                <span
+                  key={idx}
+                  className="mx-1 inline-flex items-center rounded-lg bg-emerald-600 px-2.5 py-0.5 text-xs font-bold text-white"
+                >
+                  {blanks[seg.index] ?? `{{${seg.index}}}`}
+                </span>
+              )
+            )}
+          </p>
+        )}
 
         {distractors.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5 border-t border-indigo-100 pt-2">

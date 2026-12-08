@@ -71,11 +71,19 @@ export default function HomePage() {
 
   const filteredQuizzes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return quizzes;
-    return quizzes.filter(
-      (quiz) =>
-        quiz.title.toLowerCase().includes(q) ||
-        (quiz.description || '').toLowerCase().includes(q)
+    const list = q
+      ? quizzes.filter(
+          (quiz) =>
+            (quiz.title || '').toLowerCase().includes(q) ||
+            (quiz.description || '').toLowerCase().includes(q)
+        )
+      : [...quizzes];
+
+    return list.sort((a, b) =>
+      (a.title || '').localeCompare(b.title || '', 'vi', {
+        numeric: true,
+        sensitivity: 'base',
+      })
     );
   }, [quizzes, searchQuery]);
 

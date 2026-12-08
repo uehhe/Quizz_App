@@ -63,6 +63,7 @@ function buildInitialState(initialQuestion) {
     template: 'Ví dụ: Thủ đô của {{0}} là {{1}}.',
     blanks: ['', ''],
     distractors: [''],
+    groups: null,
   };
 
   if (!initialQuestion) return base;
@@ -109,6 +110,10 @@ function buildInitialState(initialQuestion) {
         ? [...data.blanks]
         : base.blanks,
     distractors: Array.isArray(data.distractors) ? [...data.distractors] : [],
+    groups:
+      type === 'drag_drop' && Array.isArray(data.groups) && data.groups.length > 0
+        ? data.groups.map((g) => (Array.isArray(g) ? [...g] : []))
+        : null,
   };
 }
 
@@ -336,10 +341,20 @@ export default function QuestionFormModal({
       for (let i = idxToRemove + 1; i < prev.blanks.length; i += 1) {
         updatedTemplate = updatedTemplate.replaceAll(`{{${i}}}`, `{{${i - 1}}}`);
       }
+      const nextGroups = Array.isArray(prev.groups)
+        ? prev.groups
+            .map((grp) =>
+              grp
+                .filter((i) => i !== idxToRemove)
+                .map((i) => (i > idxToRemove ? i - 1 : i))
+            )
+            .filter((grp) => grp.length > 0)
+        : null;
       return {
         ...prev,
         template: updatedTemplate.replace(/\s{2,}/g, ' ').trim(),
         blanks: nextBlanks,
+        groups: nextGroups && nextGroups.length > 0 ? nextGroups : null,
       };
     });
   };
@@ -480,10 +495,22 @@ export default function QuestionFormModal({
           return;
         }
       }
+      const validGroups =
+        Array.isArray(form.groups) &&
+        form.groups.length > 0 &&
+        form.groups.every(
+          (grp) =>
+            Array.isArray(grp) &&
+            grp.length > 0 &&
+            grp.every((idx) => Number.isInteger(idx) && idx >= 0 && idx < cleanedBlanks.length)
+        )
+          ? form.groups
+          : null;
       data_json = {
         template,
         blanks: cleanedBlanks,
         distractors: cleanedDistractors,
+        ...(validGroups ? { groups: validGroups } : {}),
       };
     }
 

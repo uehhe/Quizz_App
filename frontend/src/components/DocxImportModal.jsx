@@ -302,6 +302,9 @@ function normalizeParsedQuestion(q, idx) {
       template: raw.template || '',
       blanks: Array.isArray(raw.blanks) ? [...raw.blanks] : [''],
       distractors: Array.isArray(raw.distractors) ? [...raw.distractors] : [],
+      ...(Array.isArray(raw.groups) && raw.groups.length > 0
+        ? { groups: raw.groups.map((g) => (Array.isArray(g) ? [...g] : [])) }
+        : {}),
     };
   } else if (type === 'match') {
     data_json = {
@@ -670,12 +673,22 @@ export default function DocxImportModal({
       for (let i = idxToRemove + 1; i < curBlanks.length; i += 1) {
         updatedTemplate = updatedTemplate.replaceAll(`{{${i}}}`, `{{${i - 1}}}`);
       }
+      const nextGroups = Array.isArray(q.data_json.groups)
+        ? q.data_json.groups
+            .map((grp) =>
+              grp
+                .filter((i) => i !== idxToRemove)
+                .map((i) => (i > idxToRemove ? i - 1 : i))
+            )
+            .filter((grp) => grp.length > 0)
+        : null;
       return {
         ...q,
         data_json: {
           ...q.data_json,
           template: updatedTemplate.replace(/\s{2,}/g, ' ').trim(),
           blanks: nextBlanks,
+          ...(nextGroups && nextGroups.length > 0 ? { groups: nextGroups } : { groups: undefined }),
         },
       };
     });
@@ -912,12 +925,29 @@ export default function DocxImportModal({
             return;
           }
         }
+        const curGroups = Array.isArray(q.data_json.groups) ? q.data_json.groups : null;
+        const validGroups =
+          curGroups &&
+          curGroups.length > 0 &&
+          curGroups.every(
+            (grp) =>
+              Array.isArray(grp) &&
+              grp.length > 0 &&
+              grp.every((idx) => Number.isInteger(idx) && idx >= 0 && idx < blanks.length)
+          )
+            ? curGroups
+            : null;
         formattedQuestions.push({
           type: 'drag_drop',
           content: q.content.trim(),
           time_limit: Number(q.time_limit) || 0,
           explanation: (q.explanation || '').trim(),
-          data_json: { template, blanks, distractors },
+          data_json: {
+            template,
+            blanks,
+            distractors,
+            ...(validGroups ? { groups: validGroups } : {}),
+          },
         });
       } else if (q.type === 'match') {
         const pairs = (q.data_json.pairs || []).map((p) => ({

@@ -253,6 +253,7 @@ export function prepareQuizSession(questions, settings) {
         template,
         blanks,
         distractors,
+        groups: Array.isArray(data.groups) && data.groups.length > 0 ? data.groups : null,
         wordBank,
       };
     }
@@ -297,6 +298,142 @@ export function parseTrueFalseInput(rawValue) {
 
 export function getStatementLetter(index) {
   return String.fromCharCode(97 + index);
+}
+
+/**
+ * Evaluates drag_drop slots with optional column-group order independence.
+ * When `groups` (e.g. [[0, 1], [2, 3]]) is provided, cards placed in any order
+ * within the same column group are graded as a multiset.
+ */
+export function evaluateDragDropSlots(blanks = [], userWords = [], groups = null) {
+  const count = blanks.length;
+  const slotResults = Array.from({ length: count }, (_, idx) => ({
+    isCorrect: false,
+    expectedHint: blanks[idx] || '',
+  }));
+
+  if (count === 0) {
+    return { allCorrect: false, slotResults };
+  }
+
+  const hasValidGroups =
+    Array.isArray(groups) &&
+    groups.length > 0 &&
+    groups.every(
+      (grp) =>
+        Array.isArray(grp) &&
+        grp.length > 0 &&
+        grp.every((i) => Number.isInteger(i) && i >= 0 && i < count)
+    );
+
+  if (!hasValidGroups) {
+    let allCorrect = true;
+    for (let idx = 0; idx < count; idx += 1) {
+      const userNorm = String(userWords[idx] || '').trim().toLowerCase();
+      const expNorm = String(blanks[idx] || '').trim().toLowerCase();
+      const ok = Boolean(expNorm) && userNorm === expNorm;
+      slotResults[idx] = { isCorrect: ok, expectedHint: blanks[idx] || '' };
+      if (!ok) allCorrect = false;
+    }
+    return { allCorrect, slotResults };
+  }
+
+  const covered = new Set();
+  for (const grp of groups) {
+    const remainingPool = grp.map((idx) => ({
+      raw: blanks[idx] || '',
+      norm: String(blanks[idx] || '').trim().toLowerCase(),
+    }));
+    const unmatchedSlots = [];
+
+    for (const slotIdx of grp) {
+      covered.add(slotIdx);
+      const userNorm = String(userWords[slotIdx] || '').trim().toLowerCase();
+      const matchPos = remainingPool.findIndex(
+        (entry) => entry.norm && entry.norm === userNorm
+      );
+      if (matchPos !== -1) {
+        const [matched] = remainingPool.splice(matchPos, 1);
+        slotResults[slotIdx] = { isCorrect: true, expectedHint: matched.raw };
+      } else {
+        unmatchedSlots.push(slotIdx);
+      }
+    }
+
+    unmatchedSlots.forEach((slotIdx, i) => {
+      slotResults[slotIdx] = {
+        isCorrect: false,
+        expectedHint: remainingPool[i]?.raw || blanks[slotIdx] || '',
+      };
+    });
+  }
+
+  // Fallback for any slot not listed in groups
+  for (let idx = 0; idx < count; idx += 1) {
+    if (!covered.has(idx)) {
+      const userNorm = String(userWords[idx] || '').trim().toLowerCase();
+      const expNorm = String(blanks[idx] || '').trim().toLowerCase();
+      slotResults[idx] = {
+        isCorrect: Boolean(expNorm) && userNorm === expNorm,
+        expectedHint: blanks[idx] || '',
+      };
+    }
+  }
+
+  return {
+    allCorrect: slotResults.every((r) => r.isCorrect),
+    slotResults,
+  };
+}
+
+/**
+ * Parses column-grouped drag_drop templates of the form:
+ *   "Column 1:\n• {{0}}\n• {{1}}\n\nColumn 2:\n• {{2}}\n• {{3}}"
+ * Returns [{ title, indices }] if matched cleanly, else null.
+ */
+export function parseColumnDragDropBlocks(template, groups) {
+  if (!Array.isArray(groups) || groups.length === 0) return null;
+  const blocks = String(template || '')
+    .trim()
+    .split(/\n{2,}/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+  if (blocks.length !== groups.length) return null;
+
+  const parsed = [];
+  for (let i = 0; i < blocks.length; i += 1) {
+    const lines = blocks[i]
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length < 2) return null;
+
+    const headerLine = lines[0];
+    if (/\{\{\d+\}\}/.test(headerLine)) return null;
+
+    const slotIndices = [];
+    for (const line of lines.slice(1)) {
+      const matches = [...line.matchAll(/\{\{(\d+)\}\}/g)];
+      if (matches.length === 0) return null;
+      for (const m of matches) {
+        slotIndices.push(Number(m[1]));
+      }
+    }
+
+    const expectedGrp = groups[i];
+    if (
+      slotIndices.length !== expectedGrp.length ||
+      slotIndices.some((val, idx) => val !== expectedGrp[idx])
+    ) {
+      return null;
+    }
+
+    parsed.push({
+      title: headerLine.replace(/:\s*$/, '').trim(),
+      indices: slotIndices,
+    });
+  }
+  return parsed;
 }
 
 export function isAnswerReadyToConfirm(preparedQuestion, answerState) {
@@ -449,15 +586,14 @@ export function evaluateQuestionAnswer(preparedQuestion, answerState) {
     const placedTokens = Array.isArray(answerState) ? answerState : [];
     const blanks = preparedQuestion.blanks || [];
     const userWords = blanks.map((_, idx) => placedTokens[idx]?.text || '');
-    const matched =
-      blanks.length > 0 &&
-      blanks.every(
-        (expected, idx) =>
-          userWords[idx].trim().toLowerCase() === expected.trim().toLowerCase()
-      );
+    const { allCorrect } = evaluateDragDropSlots(
+      blanks,
+      userWords,
+      preparedQuestion.groups
+    );
 
     return {
-      isCorrect: matched,
+      isCorrect: allCorrect,
       userAnswerJson: userWords,
       answerSnapshot: userWords,
     };

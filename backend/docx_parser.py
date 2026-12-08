@@ -58,6 +58,16 @@ MATCH_KEYWORD_RE = re.compile(
     r"(?:ghép|nối|kéo\s*/?\s*thả|tương\s*ứng|match|pair)",
     re.IGNORECASE,
 )
+COLUMN_DRAG_KEYWORD_RE = re.compile(
+    r"(?:vào\s*(?:đúng\s*)?cột|theo\s*cột|phân\s*loại|vào\s*(?:đúng\s*)?nhóm|vào\s*(?:đúng\s*)?bảng|kéo\s*/?\s*thả\s+.{0,60}(?:vào|theo)\s+(?:cột|nhóm|bảng))",
+    re.IGNORECASE,
+)
+DRAG_ACTION_KEYWORD_RE = re.compile(
+    r"(?:kéo\s*/?\s*thả|drag\s*(?:&|and)?\s*drop)",
+    re.IGNORECASE,
+)
+PAIR_MATCH_VERB_RE = re.compile(r"\b(?:ghép|nối|match|pair)\b", re.IGNORECASE)
+CELL_BULLET_PREFIX_RE = re.compile(r"^\s*(?:[•▪◦●○◆◇➤➔►*]|\-\s+|–\s+|—\s+)\s*")
 DISTRACTOR_PREFIX_RE = re.compile(
     r"^\s*(?:phương\s*án(?:\s*nhiễu)?|các\s*phương\s*án|từ\s*gây\s*nhiễu|lựa\s*chọn|các\s*thẻ|thẻ\s*kéo|kho\s*từ|nhiễu)\s*[:\-]\s*",
     re.IGNORECASE,
@@ -144,6 +154,7 @@ class RichLine:
 @dataclass
 class TableBlock:
     rows: list[list[str]]
+    rows_lines: list[list[list[str]]]
     flat_lines: list[RichLine]
 
 
@@ -239,17 +250,32 @@ def _extract_paragraph_rich_lines(paragraph: Paragraph) -> list[RichLine]:
     if cur_chars or not lines:
         lines.append(RichLine(text="".join(cur_chars), char_formats=cur_formats))
 
-    return [line for line in lines if line.text.strip()]
+    non_empty = [line for line in lines if line.text.strip()]
+    if non_empty:
+        return non_empty
+
+    # Fallback when paragraph contains text outside direct runs (e.g. hyperlinks or field codes)
+    raw_text = (paragraph.text or "").replace("\r\n", "\n").replace("\r", "\n")
+    if raw_text.strip():
+        default_fmt = RunFormat()
+        return [
+            RichLine(text=part, char_formats=[default_fmt] * len(part))
+            for part in raw_text.split("\n")
+            if part.strip()
+        ]
+    return []
 
 
 def _extract_table_block(table: Table, doc: Document) -> TableBlock:
-    """Extract both structured 2D rows and flattened RichLines (for MCQ 2x2 fallback)."""
+    """Extract structured 2D rows, per-cell paragraph/line arrays, and flattened RichLines."""
     rows_text: list[list[str]] = []
+    rows_lines: list[list[list[str]]] = []
     flat_lines: list[RichLine] = []
     seen_flat_cells: set[Any] = set()
 
     for row in table.rows:
         row_cells: list[str] = []
+        row_cell_lines: list[list[str]] = []
         seen_in_row: set[Any] = set()
         for cell in row.cells:
             tc = cell._tc
@@ -265,8 +291,10 @@ def _extract_table_block(table: Table, doc: Document) -> TableBlock:
                     nested = _extract_table_block(Table(child, doc), doc)
                     cell_lines.extend(nested.flat_lines)
 
-            cell_text = " ".join(ln.text.strip() for ln in cell_lines if ln.text.strip()).strip()
+            cell_line_texts = [ln.text.strip() for ln in cell_lines if ln.text.strip()]
+            cell_text = " ".join(cell_line_texts).strip()
             row_cells.append(cell_text)
+            row_cell_lines.append(cell_line_texts)
 
             if tc not in seen_flat_cells:
                 seen_flat_cells.add(tc)
@@ -274,8 +302,9 @@ def _extract_table_block(table: Table, doc: Document) -> TableBlock:
 
         if any(c.strip() for c in row_cells):
             rows_text.append(row_cells)
+            rows_lines.append(row_cell_lines)
 
-    return TableBlock(rows=rows_text, flat_lines=flat_lines)
+    return TableBlock(rows=rows_text, rows_lines=rows_lines, flat_lines=flat_lines)
 
 
 def _iter_doc_items(doc: Document) -> Iterator[RichLine | TableBlock]:
@@ -602,6 +631,175 @@ def _try_parse_drag_drop_chunk(
             "template": converted_template,
             "blanks": blanks,
             "distractors": distractors,
+        },
+        "needs_review": needs_review,
+        "detection_method": "table_drag_drop" if not needs_review else "none",
+        "source_file": source_file,
+    }
+
+
+def _clean_cell_answer_line(raw: str) -> str:
+    """Clean a single paragraph/line extracted from a table cell without merging multiple lines."""
+    return CELL_BULLET_PREFIX_RE.sub("", (raw or "").strip()).strip()
+
+
+def _try_parse_column_drag_drop_chunk(
+    stem_lines: list[str],
+    items: list[RichLine | TableBlock],
+    source_file: str,
+) -> dict[str, Any] | None:
+    """Dạng B2: Kéo thả đáp án vào cột (bảng tiêu đề cột + nhiều dòng/đoạn đáp án trong mỗi ô).
+
+    Activates when a non-MCQ, non-(1)/(2) table has:
+      - At least one data cell containing multiple separate paragraphs/lines (>= 2 lines), OR
+      - Multiple answer rows under the header row (>= 3 rows total), OR
+      - Prompt explicitly mentions column/group drag-and-drop ('vào cột', 'phân loại', or 'kéo thả' without 'ghép'/'nối').
+    Splits every paragraph and Shift+Enter line inside each cell into an independent draggable card.
+    """
+    table_idx = None
+    target_table: TableBlock | None = None
+    for idx, item in enumerate(items):
+        if (
+            isinstance(item, TableBlock)
+            and len(item.rows) >= 2
+            and not _is_mcq_options_table(item)
+            and len(item.rows[0]) >= 2
+        ):
+            all_slot_nums = all(TABLE_SLOT_NUM_RE.match(c) for c in item.rows[0] if c.strip())
+            if not all_slot_nums:
+                table_idx = idx
+                target_table = item
+                break
+
+    if target_table is None or table_idx is None:
+        return None
+
+    pre_lines: list[str] = list(stem_lines)
+    explanation_lines: list[str] = []
+    in_explanation = False
+
+    for idx, item in enumerate(items):
+        if idx == table_idx:
+            continue
+        if isinstance(item, RichLine):
+            txt = item.text.strip()
+            if not txt:
+                continue
+            exp_m = EXPLANATION_RE.match(txt)
+            if exp_m:
+                in_explanation = True
+                if exp_m.group(1).strip():
+                    explanation_lines.append(exp_m.group(1).strip())
+                continue
+            if in_explanation:
+                explanation_lines.append(txt)
+                continue
+            if idx < table_idx:
+                pre_lines.append(txt)
+
+    combined_pre = "\n".join(pre_lines)
+    if DRAG_PLACEHOLDER_RE.search(combined_pre):
+        return None
+
+    header_row = target_table.rows[0]
+    data_rows_lines = target_table.rows_lines[1:]
+    col_count = len(header_row)
+
+    # Extract separate lines/paragraphs per column (NEVER join cell answers with spaces)
+    has_multiline_cell = False
+    columns_data: list[tuple[str, list[str]]] = []
+    for col_idx in range(col_count):
+        col_title = header_row[col_idx].strip()
+        col_answers: list[str] = []
+        for row_lines in data_rows_lines:
+            if col_idx >= len(row_lines):
+                continue
+            cleaned_cell_items = [
+                cleaned
+                for raw_ln in row_lines[col_idx]
+                if (cleaned := _clean_cell_answer_line(raw_ln))
+            ]
+            if len(cleaned_cell_items) >= 2:
+                has_multiline_cell = True
+            col_answers.extend(cleaned_cell_items)
+        if col_title or col_answers:
+            columns_data.append((col_title or f"Cột {col_idx + 1}", col_answers))
+
+    has_multiple_data_rows = len(data_rows_lines) >= 2
+    has_column_keyword = bool(COLUMN_DRAG_KEYWORD_RE.search(combined_pre)) or (
+        bool(DRAG_ACTION_KEYWORD_RE.search(combined_pre))
+        and not bool(PAIR_MATCH_VERB_RE.search(combined_pre))
+    )
+
+    # If single-row, single-line-per-cell AND prompt is a match-pairs question, let _try_parse_match_chunk handle it
+    if not (has_multiline_cell or has_multiple_data_rows or has_column_keyword):
+        return None
+
+    blanks: list[str] = []
+    groups: list[list[int]] = []
+    template_blocks: list[str] = []
+    has_empty_column = False
+
+    for col_title, col_answers in columns_data:
+        if not col_answers:
+            has_empty_column = True
+            continue
+        col_indices: list[int] = []
+        slot_lines: list[str] = []
+        for ans in col_answers:
+            blank_idx = len(blanks)
+            blanks.append(ans)
+            col_indices.append(blank_idx)
+            slot_lines.append(f"• {{{{{blank_idx}}}}}")
+        groups.append(col_indices)
+        template_blocks.append(f"{col_title}:\n" + "\n".join(slot_lines))
+
+    if len(blanks) == 0 or not template_blocks:
+        return None
+
+    # Separate question prompt lines vs optional distractor lines above the table
+    prompt_lines: list[str] = []
+    distractor_lines: list[str] = []
+    if pre_lines:
+        prompt_lines.append(pre_lines[0])
+        for line_txt in pre_lines[1:]:
+            has_multi_sep = bool(re.search(r"(?:\t|\s{2,})", line_txt))
+            has_dist_prefix = bool(DISTRACTOR_PREFIX_RE.match(line_txt))
+            looks_like_stem_continuation = (
+                not has_multi_sep
+                and not has_dist_prefix
+                and not distractor_lines
+                and (
+                    line_txt.endswith((":", "?", "."))
+                    or bool(MATCH_KEYWORD_RE.search(line_txt))
+                    or bool(COLUMN_DRAG_KEYWORD_RE.search(line_txt))
+                )
+                and len(line_txt.split()) >= 5
+            )
+            if looks_like_stem_continuation:
+                prompt_lines.append(line_txt)
+            else:
+                distractor_lines.append(line_txt)
+
+    exclude_lower = {b.lower() for b in blanks} | {
+        col_title.lower() for col_title, _ in columns_data if col_title
+    }
+    distractors = _extract_distractor_tokens(distractor_lines, exclude_lower=exclude_lower)
+
+    content = "\n".join(prompt_lines).strip() or "Kéo thả các đáp án thích hợp vào từng cột:"
+    template = "\n\n".join(template_blocks)
+    needs_review = has_empty_column or any(not b for b in blanks)
+
+    return {
+        "type": "drag_drop",
+        "content": content,
+        "time_limit": 0,
+        "explanation": "\n".join(explanation_lines).strip(),
+        "data_json": {
+            "template": template,
+            "blanks": blanks,
+            "distractors": distractors,
+            "groups": groups,
         },
         "needs_review": needs_review,
         "detection_method": "table_drag_drop" if not needs_review else "none",
@@ -1058,22 +1256,27 @@ def _finalize_chunk(chunk: dict[str, Any], source_file: str) -> dict[str, Any] |
     if parsed is not None:
         return parsed
 
-    # Priority 2: Dạng C (match with 2-row table + optional distractors)
+    # Priority 2: Dạng B2 (drag_drop into columns with multi-line/multi-paragraph table cells)
+    parsed = _try_parse_column_drag_drop_chunk(stem_lines, items, source_file)
+    if parsed is not None:
+        return parsed
+
+    # Priority 3: Dạng C (match with 2-row table + optional distractors)
     parsed = _try_parse_match_chunk(stem_lines, items, source_file)
     if parsed is not None:
         return parsed
 
-    # Priority 3: Dạng A (true_false_group with 1., 2., 3., 4. + Đúng/Sai lines)
+    # Priority 4: Dạng A (true_false_group with 1., 2., 3., 4. + Đúng/Sai lines)
     parsed = _try_parse_true_false_group_chunk(stem_lines, items, source_file)
     if parsed is not None:
         return parsed
 
-    # Priority 4: Standard MCQ / Checkbox (A. B. C. D. + formatting/fallback)
+    # Priority 5: Standard MCQ / Checkbox (A. B. C. D. + formatting/fallback)
     parsed = _parse_mcq_chunk(stem_lines, items, source_file)
     if parsed is not None:
         return parsed
 
-    # Priority 5: Dạng D (fill_blank via Đáp án:/Trả lời: or formatted answer paragraph)
+    # Priority 6: Dạng D (fill_blank via Đáp án:/Trả lời: or formatted answer paragraph)
     return _try_parse_fill_blank_chunk(stem_lines, stem_is_bold, items, source_file, header_kind=header_kind)
 
 
@@ -1095,7 +1298,7 @@ def _chunk_looks_ready_for_bare_number_split(chunk: dict[str, Any], next_item: R
                 mcq_opt_count += sum(
                     1 for row in item.rows for cell in row if LINE_START_OPTION_RE.match(cell.strip())
                 )
-            elif len(item.rows) == 2:
+            elif len(item.rows) >= 2:
                 has_answer_table = True
         elif isinstance(item, RichLine):
             stripped = item.text.strip()

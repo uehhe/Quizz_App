@@ -186,11 +186,43 @@ class QuestionBase(BaseModel):
                     if isinstance(item, str) and item.strip():
                         cleaned_distractors.append(item.strip())
 
-            self.data_json = {
+            cleaned_groups: list[list[int]] = []
+            raw_groups = data.get("groups")
+            if isinstance(raw_groups, list):
+                used_indices: set[int] = set()
+                valid_groups = True
+                for grp in raw_groups:
+                    if not isinstance(grp, list) or len(grp) == 0:
+                        valid_groups = False
+                        break
+                    cleaned_grp: list[int] = []
+                    for idx_val in grp:
+                        if (
+                            not isinstance(idx_val, int)
+                            or isinstance(idx_val, bool)
+                            or idx_val < 0
+                            or idx_val >= len(cleaned_blanks)
+                            or idx_val in used_indices
+                        ):
+                            valid_groups = False
+                            break
+                        used_indices.add(idx_val)
+                        cleaned_grp.append(idx_val)
+                    if not valid_groups:
+                        break
+                    cleaned_groups.append(cleaned_grp)
+                if not valid_groups:
+                    cleaned_groups = []
+
+            result_drag: dict[str, Any] = {
                 "template": template,
                 "blanks": cleaned_blanks,
                 "distractors": cleaned_distractors,
             }
+            if cleaned_groups:
+                result_drag["groups"] = cleaned_groups
+
+            self.data_json = result_drag
             return self
 
         if self.type == "true_false_group":

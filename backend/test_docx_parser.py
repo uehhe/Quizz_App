@@ -202,6 +202,46 @@ def build_sample_test_docx() -> bytes:
     doc.add_paragraph("d. Kiểm chứng (Verification) trả lời câu hỏi 'Ta có đang xây dựng đúng sản phẩm khách hàng cần không?'.")
     _add_red_paragraph(doc, "Sai")
 
+    # Case 18 (Dạng B2 - Kéo thả vào cột: 2 cột x 2 dòng mỗi ô, kiểm tra cả paragraphs lẫn Shift+Enter + distractor)
+    doc.add_paragraph("Câu 22: Kéo thả các phát biểu sau vào đúng cột tương ứng:")
+    doc.add_paragraph(
+        "Hệ thống cho phép đăng nhập    Cho phép xuất báo cáo PDF    "
+        "Thời gian phản hồi < 2 giây    Hỗ trợ 5000 người dùng đồng thời    Thiết kế logo"
+    )
+    tbl_col_dd = doc.add_table(rows=2, cols=2)
+    tbl_col_dd.cell(0, 0).text = "Yêu cầu chức năng (FR)"
+    tbl_col_dd.cell(0, 1).text = "Yêu cầu phi chức năng (NFR)"
+    # Col 0: 2 separate paragraphs + empty line + bullet prefix
+    c0 = tbl_col_dd.cell(1, 0)
+    c0.text = ""
+    c0.paragraphs[0].add_run("- Hệ thống cho phép đăng nhập")
+    c0.add_paragraph("   ")
+    c0.add_paragraph("• Cho phép xuất báo cáo PDF")
+    # Col 1: Shift+Enter soft break inside single paragraph
+    c1 = tbl_col_dd.cell(1, 1)
+    c1.text = ""
+    r1 = c1.paragraphs[0].add_run("Thời gian phản hồi < 2 giây")
+    r1.add_break()
+    r1.add_text("Hỗ trợ 5000 người dùng đồng thời")
+
+    # Case 19 (Dạng B2 - Bảng phân loại 3 hàng x 2 cột)
+    doc.add_paragraph("Câu 23: Phân loại các công nghệ sau vào đúng nhóm:")
+    tbl_multi_row = doc.add_table(rows=3, cols=2)
+    tbl_multi_row.cell(0, 0).text = "Frontend"
+    tbl_multi_row.cell(0, 1).text = "Backend"
+    tbl_multi_row.cell(1, 0).text = "React"
+    tbl_multi_row.cell(1, 1).text = "FastAPI"
+    tbl_multi_row.cell(2, 0).text = "Vue"
+    tbl_multi_row.cell(2, 1).text = "PostgreSQL"
+
+    # Case 20 (Dạng B2 - 2 hàng x 2 cột nhưng có từ khóa 'vào cột')
+    doc.add_paragraph("Câu 24: Kéo thả các thẻ sau vào cột phù hợp:")
+    tbl_col_single = doc.add_table(rows=2, cols=2)
+    tbl_col_single.cell(0, 0).text = "Nhóm A"
+    tbl_col_single.cell(0, 1).text = "Nhóm B"
+    tbl_col_single.cell(1, 0).text = "Thẻ A1"
+    tbl_col_single.cell(1, 1).text = "Thẻ B1"
+
     # Realistic footer & end-of-file noise (MUST NOT become phantom questions or corrupt last question!)
     doc.add_paragraph("----------")
     doc.add_paragraph("--- HẾT ---")
@@ -219,7 +259,7 @@ def run_tests():
     raw_docx = build_sample_test_docx()
     questions = parse_docx_bytes("de_cuong_mau.docx", raw_docx)
 
-    assert len(questions) == 17, f"Expected 17 questions, got {len(questions)}"
+    assert len(questions) == 20, f"Expected 20 questions, got {len(questions)}"
 
     # Verify MCQ/Checkbox cases (indices 0..8, 10, 11)
     mcq_checks = [
@@ -320,9 +360,53 @@ def run_tests():
     assert "PHẦN II" not in questions[8]["explanation"]
     assert "HẾT" not in stmts21[-1]["text"]
     print(f"  [PASS] Dạng A biến thể (Câu 21 - a,b,c,d): true_false_group -> 4 statements, answers={[s['answer'] for s in stmts21]}")
+
+    # Verify Dạng B2 (Câu 22, index 17): 2-col multi-paragraph + Shift+Enter -> 4 independent cards
+    from schemas import QuestionCreate
+
+    q22 = questions[17]
+    assert q22["type"] == "drag_drop", f"Expected drag_drop, got {q22['type']}"
+    assert q22["needs_review"] is False
+    d22 = q22["data_json"]
+    assert d22["blanks"] == [
+        "Hệ thống cho phép đăng nhập",
+        "Cho phép xuất báo cáo PDF",
+        "Thời gian phản hồi < 2 giây",
+        "Hỗ trợ 5000 người dùng đồng thời",
+    ], f"Got q22 blanks: {d22['blanks']}"
+    assert d22["groups"] == [[0, 1], [2, 3]], f"Got q22 groups: {d22.get('groups')}"
+    assert d22["distractors"] == ["Thiết kế logo"], f"Got q22 distractors: {d22.get('distractors')}"
+    assert "Yêu cầu chức năng (FR):" in d22["template"]
+    assert "Yêu cầu phi chức năng (NFR):" in d22["template"]
+    validated22 = QuestionCreate(
+        type=q22["type"],
+        content=q22["content"],
+        time_limit=q22["time_limit"],
+        explanation=q22["explanation"],
+        data_json=q22["data_json"],
+    )
+    assert validated22.data_json["groups"] == [[0, 1], [2, 3]]
+    print(f"  [PASS] Dạng B2 (Câu 22 - 2 cột x 2 dòng): drag_drop -> 4 thẻ riêng biệt, groups={d22['groups']}, distractors={d22['distractors']}")
+
+    # Verify Dạng B2 (Câu 23, index 18): 3-row x 2-col classification table
+    q23 = questions[18]
+    assert q23["type"] == "drag_drop", f"Expected drag_drop, got {q23['type']}"
+    d23 = q23["data_json"]
+    assert d23["blanks"] == ["React", "Vue", "FastAPI", "PostgreSQL"], f"Got q23 blanks: {d23['blanks']}"
+    assert d23["groups"] == [[0, 1], [2, 3]]
+    print(f"  [PASS] Dạng B2 (Câu 23 - 3 hàng x 2 cột): drag_drop -> blanks={d23['blanks']}, groups={d23['groups']}")
+
+    # Verify Dạng B2 (Câu 24, index 19): 'vào cột' keyword with 1 line/cell
+    q24 = questions[19]
+    assert q24["type"] == "drag_drop", f"Expected drag_drop, got {q24['type']}"
+    d24 = q24["data_json"]
+    assert d24["blanks"] == ["Thẻ A1", "Thẻ B1"]
+    assert d24["groups"] == [[0], [1]]
+    print(f"  [PASS] Dạng B2 (Câu 24 - từ khóa 'vào cột'): drag_drop -> blanks={d24['blanks']}, groups={d24['groups']}")
+
     print("  [PASS] Noise filter: headers, 'BÀI 1:' title, red 'Lưu ý:', 'Trang 1/4', 'PHẦN II', '--- HẾT ---', footer notes all cleanly ignored!")
 
-    print("\nALL 17 DOCX PARSER TEST CASES (6 FORMATS + STRICT NOISE FILTERING) PASSED 100%!")
+    print("\nALL 20 DOCX PARSER TEST CASES (INCLUDING MULTI-LINE COLUMN DRAG-DROP & NOISE FILTERING) PASSED 100%!")
 
 
 if __name__ == "__main__":
