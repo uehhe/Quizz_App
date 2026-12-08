@@ -130,10 +130,16 @@ export default function EditorPage() {
     setImportFeedback(null);
     try {
       const result = await api.importExcel(id, file);
-      setQuiz((prev) => ({
-        ...prev,
-        questions: mergeUniqueQuestions(prev.questions, result.questions || []),
-      }));
+      try {
+        const refreshed = await api.getQuiz(id);
+        setQuiz(refreshed);
+        setDescription(refreshed.description || '');
+      } catch {
+        setQuiz((prev) => ({
+          ...prev,
+          questions: mergeUniqueQuestions(prev.questions, result.questions || []),
+        }));
+      }
       setImportFeedback({
         type: 'success',
         message: `Đã nhập thành công ${result.imported_count} câu hỏi từ "${file.name}"${

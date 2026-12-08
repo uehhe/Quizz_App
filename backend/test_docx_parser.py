@@ -32,6 +32,16 @@ def _set_red_cell(cell, text: str):
 def build_sample_test_docx() -> bytes:
     doc = Document()
 
+    # Realistic document header noise (MUST NOT become phantom questions!)
+    doc.add_paragraph("ĐỀ CƯƠNG ÔN TẬP HỌC KỲ II")
+    doc.add_paragraph("BÀI 1: PHÂN TÍCH VÀ QUẢN LÍ YÊU CẦU")
+    doc.add_paragraph("Môn học: Kỹ nghệ yêu cầu phần mềm")
+    doc.add_paragraph("Thời gian làm bài: 60 phút")
+    _add_red_paragraph(doc, "Lưu ý: Đáp án đúng được tô đỏ hoặc in đậm.")
+    doc.add_paragraph("   ")
+    doc.add_paragraph("==========")
+    doc.add_paragraph("PHẦN I: TRẮC NGHIỆM KHÁCH QUAN")
+
     # Case 1: Bold correct answer (B)
     doc.add_paragraph("Câu 1: Mã trạng thái HTTP 201 có ý nghĩa là gì?")
     doc.add_paragraph("A. OK")
@@ -45,6 +55,7 @@ def build_sample_test_docx() -> bytes:
     doc.add_paragraph("Câu 2. Đâu là kiểu dữ liệu bất biến trong Python?")
     doc.add_paragraph("A. list")
     doc.add_paragraph("B. dict")
+    doc.add_paragraph("Trang 1 / 4")
     p = doc.add_paragraph()
     r = p.add_run("C. tuple")
     r.underline = True
@@ -114,6 +125,8 @@ def build_sample_test_docx() -> bytes:
     doc.add_paragraph("C. 5.0")
     doc.add_paragraph("D. Lỗi cú pháp")
     doc.add_paragraph("Giải thích: 1.5 + 2.5 cho kết quả số thực 4.0 trong Python.")
+    doc.add_paragraph("PHẦN II: ĐÚNG / SAI NHIỀU PHÁT BIỂU")
+    doc.add_paragraph("- 2 -")
 
     # Case 10 (Dạng A - Câu 10 mẫu): true_false_group with 4 numbered statements + red Đúng/Sai
     doc.add_paragraph("Câu 10: Xác định tính Đúng/Sai của các phát biểu sau về RUP:")
@@ -188,6 +201,14 @@ def build_sample_test_docx() -> bytes:
     _add_red_paragraph(doc, "Đúng")
     doc.add_paragraph("d. Kiểm chứng (Verification) trả lời câu hỏi 'Ta có đang xây dựng đúng sản phẩm khách hàng cần không?'.")
     _add_red_paragraph(doc, "Sai")
+
+    # Realistic footer & end-of-file noise (MUST NOT become phantom questions or corrupt last question!)
+    doc.add_paragraph("----------")
+    doc.add_paragraph("--- HẾT ---")
+    doc.add_paragraph("Trang 4 / 4")
+    doc.add_paragraph("1. Ghi chú: Sinh viên không sử dụng tài liệu trong phòng thi.")
+    _add_red_paragraph(doc, "Chúc các bạn thi tốt!")
+    doc.add_paragraph("   ")
 
     buf = io.BytesIO()
     doc.save(buf)
@@ -294,9 +315,14 @@ def run_tests():
     assert len(stmts21) == 4, f"Expected 4 statements, got {len(stmts21)}"
     assert [s["answer"] for s in stmts21] == [True, False, True, False]
     assert stmts21[0]["text"].startswith("Yêu cầu phi chức năng")
+    # Ensure noise lines did NOT contaminate neighboring options/explanations
+    assert "Trang 1" not in questions[1]["data_json"]["options"][1]
+    assert "PHẦN II" not in questions[8]["explanation"]
+    assert "HẾT" not in stmts21[-1]["text"]
     print(f"  [PASS] Dạng A biến thể (Câu 21 - a,b,c,d): true_false_group -> 4 statements, answers={[s['answer'] for s in stmts21]}")
+    print("  [PASS] Noise filter: headers, 'BÀI 1:' title, red 'Lưu ý:', 'Trang 1/4', 'PHẦN II', '--- HẾT ---', footer notes all cleanly ignored!")
 
-    print("\nALL 17 DOCX PARSER TEST CASES (6 FORMATS INCLUDING a,b,c,d TRUE/FALSE & FILL_BLANK) PASSED 100%!")
+    print("\nALL 17 DOCX PARSER TEST CASES (6 FORMATS + STRICT NOISE FILTERING) PASSED 100%!")
 
 
 if __name__ == "__main__":

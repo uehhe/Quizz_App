@@ -63,6 +63,69 @@ DISTRACTOR_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Noise & document chrome filters (headers, footers, page numbers, dividers, end notes)
+PURE_DIVIDER_RE = re.compile(r"^[\s_\-–—=*•·.~+#/\\|]+$")
+PAGE_NUMBER_RE = re.compile(
+    r"^\s*(?:(?:trang|page|p\.)\s*\d+(?:\s*(?:/|of|trên)\s*\d+)?|[-–—]\s*\d+\s*[-–—])\s*$",
+    re.IGNORECASE,
+)
+END_OF_DOC_RE = re.compile(
+    r"^[\s\-–—=*~(]*hết(?:\s+(?:đề(?:\s*thi)?|bài(?:\s*thi)?|phần|tài\s*liệu|chương))?[\s\-–—=*~).!]*$",
+    re.IGNORECASE,
+)
+SECTION_HEADING_RE = re.compile(
+    r"^\s*(?:phần|chương|mục|chủ\s*đề|unit|chapter|part|section)\s+(?:[IVXLCDM]+|\d+)\b",
+    re.IGNORECASE,
+)
+DOC_METADATA_LINE_RE = re.compile(
+    r"^\s*(?:"
+    r"đề\s*(?:cương|thi|kiểm\s*tra|ôn\s*tập)"
+    r"|bài\s*tập\s*ôn\s*tập"
+    r"|ngân\s*hàng\s*câu\s*hỏi"
+    r"|tài\s*liệu\s*ôn\s*tập"
+    r"|(?:họ\s*và\s*tên|họ\s*tên|mssv|mã\s*(?:sinh\s*viên|sv|đề)|lớp|khoa|trường|đại\s*học|học\s*kỳ|năm\s*học|môn\s*học|học\s*phần|giảng\s*viên|thời\s*gian\s*làm\s*bài|ngày\s*thi|điểm\s*số)\s*[:\-]"
+    r")\b",
+    re.IGNORECASE,
+)
+DOC_NOTE_LINE_RE = re.compile(
+    r"^\s*(?:ghi\s*chú|lưu\s*ý|chú\s*ý)\s*[:\-]",
+    re.IGNORECASE,
+)
+FOOTER_WISH_RE = re.compile(
+    r"^\s*(?:chúc\s+(?:các\s+bạn|sinh\s+viên|em)|sinh\s+viên\s+không\s+(?:được\s+)?sử\s+dụng\s+tài\s+liệu|cán\s+bộ\s+coi\s+thi)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_skippable_chrome_line(text: str) -> bool:
+    """Lines like page numbers or horizontal dividers that can appear anywhere (even mid-question across page breaks)."""
+    s = (text or "").strip()
+    if not s:
+        return True
+    if PURE_DIVIDER_RE.match(s):
+        return True
+    if PAGE_NUMBER_RE.match(s):
+        return True
+    if DOC_METADATA_LINE_RE.match(s):
+        return True
+    if FOOTER_WISH_RE.match(s):
+        return True
+    return False
+
+
+def _is_section_or_end_boundary(text: str) -> bool:
+    """Lines like '--- HẾT ---', 'PHẦN II: ...', or 'Ghi chú: ...' that terminate any previous question chunk."""
+    s = (text or "").strip()
+    if not s:
+        return False
+    if END_OF_DOC_RE.match(s):
+        return True
+    if SECTION_HEADING_RE.match(s):
+        return True
+    if DOC_NOTE_LINE_RE.match(s):
+        return True
+    return False
+
 
 @dataclass(frozen=True)
 class RunFormat:
@@ -882,6 +945,7 @@ def _try_parse_fill_blank_chunk(
     stem_is_bold: bool,
     items: list[RichLine | TableBlock],
     source_file: str,
+    header_kind: str = "cau",
 ) -> dict[str, Any] | None:
     """Dạng D: Nhập đáp án từ bàn phím (fill_blank).
 
@@ -943,8 +1007,15 @@ def _try_parse_fill_blank_chunk(
         method = "fill_blank_key"
     else:
         # Cách 2: Detect formatted paragraph below stem (colored / highlighted / bold different from stem)
+        # Guard: avoid turning lesson title banners like "BÀI 1: TỔNG QUAN" + a styled subtitle into a phantom fill_blank question
+        joined_stem = " ".join(stem_lines).strip()
+        if header_kind == "bai" and joined_stem and joined_stem == joined_stem.upper() and "?" not in joined_stem:
+            return None
+
         for ln in body_lines:
             stripped = ln.text.strip()
+            if _is_skippable_chrome_line(stripped) or _is_section_or_end_boundary(stripped):
+                continue
             is_colored, is_highlighted, is_bold = _line_format_stats(ln)
             is_distinct = is_colored or is_highlighted or (is_bold and not stem_is_bold)
             if is_distinct and (content_lines or formatted_answers):
@@ -979,6 +1050,7 @@ def _try_parse_fill_blank_chunk(
 def _finalize_chunk(chunk: dict[str, Any], source_file: str) -> dict[str, Any] | None:
     stem_lines: list[str] = chunk["stem_lines"]
     stem_is_bold: bool = bool(chunk.get("stem_is_bold", False))
+    header_kind: str = str(chunk.get("header_kind", "cau"))
     items: list[RichLine | TableBlock] = chunk["items"]
 
     # Priority 1: Dạng B (drag_drop with ___(1)___ + 2-row table)
@@ -1002,7 +1074,7 @@ def _finalize_chunk(chunk: dict[str, Any], source_file: str) -> dict[str, Any] |
         return parsed
 
     # Priority 5: Dạng D (fill_blank via Đáp án:/Trả lời: or formatted answer paragraph)
-    return _try_parse_fill_blank_chunk(stem_lines, stem_is_bold, items, source_file)
+    return _try_parse_fill_blank_chunk(stem_lines, stem_is_bold, items, source_file, header_kind=header_kind)
 
 
 def _chunk_looks_ready_for_bare_number_split(chunk: dict[str, Any], next_item: RichLine | TableBlock | None) -> bool:
@@ -1044,8 +1116,41 @@ def _chunk_looks_ready_for_bare_number_split(chunk: dict[str, Any], next_item: R
     return False
 
 
+def _is_valid_finalized_question(question: dict[str, Any] | None) -> bool:
+    """Strict final guard: never emit empty or structurally incomplete phantom questions."""
+    if not isinstance(question, dict):
+        return False
+    content = str(question.get("content", "")).strip()
+    if not content:
+        return False
+
+    q_type = question.get("type")
+    data = question.get("data_json")
+    if not isinstance(data, dict):
+        return False
+
+    if q_type in ("mcq", "checkbox"):
+        opts = data.get("options")
+        return isinstance(opts, list) and len([o for o in opts if str(o).strip()]) >= 2
+    if q_type == "true_false_group":
+        stmts = data.get("statements")
+        return isinstance(stmts, list) and len([s for s in stmts if isinstance(s, dict) and str(s.get("text", "")).strip()]) >= 1
+    if q_type == "drag_drop":
+        return bool(str(data.get("template", "")).strip()) and isinstance(data.get("blanks"), list) and len(data["blanks"]) >= 1
+    if q_type == "match":
+        pairs = data.get("pairs")
+        return isinstance(pairs, list) and len(pairs) >= 2
+    if q_type == "fill_blank":
+        accepted = data.get("accepted_answers")
+        return isinstance(accepted, list) and any(str(a).strip() for a in accepted)
+    if q_type == "reorder":
+        items = data.get("items")
+        return isinstance(items, list) and len([it for it in items if str(it).strip()]) >= 2
+    return False
+
+
 def parse_docx_bytes(filename: str, content_bytes: bytes) -> list[dict[str, Any]]:
-    """Parse a .docx binary stream into structured quiz questions (MCQ, Checkbox, True/False Group, Drag-Drop, Match)."""
+    """Parse a .docx binary stream into structured quiz questions strictly from document content (no AI)."""
     doc = Document(io.BytesIO(content_bytes))
     doc_items = list(_iter_doc_items(doc))
 
@@ -1058,9 +1163,33 @@ def parse_docx_bytes(filename: str, content_bytes: bytes) -> list[dict[str, Any]
             if not stripped:
                 continue
 
+            # Skip headers, footers, page numbers, dividers, and metadata banners
+            if _is_skippable_chrome_line(stripped):
+                continue
+
+            # Section headings, '--- HẾT ---', and document-level notes end the previous question cleanly
+            if _is_section_or_end_boundary(stripped):
+                if current_chunk is not None:
+                    chunks.append(current_chunk)
+                    current_chunk = None
+                continue
+
             q_match = QUESTION_HEADER_RE.match(stripped)
             if q_match:
                 has_keyword = bool(q_match.group(1))
+                stem = (
+                    q_match.group(2) if has_keyword else (q_match.group(4) or "")
+                ).strip()
+
+                # Ignore bare numbered section/note lines like "1. Ghi chú: ..." or "1. Phần trắc nghiệm"
+                if not has_keyword and (
+                    _is_skippable_chrome_line(stem) or _is_section_or_end_boundary(stem)
+                ):
+                    if current_chunk is not None:
+                        chunks.append(current_chunk)
+                        current_chunk = None
+                    continue
+
                 next_item = doc_items[idx + 1] if idx + 1 < len(doc_items) else None
                 should_start_new = (
                     current_chunk is None
@@ -1070,13 +1199,17 @@ def parse_docx_bytes(filename: str, content_bytes: bytes) -> list[dict[str, Any]
                 if should_start_new:
                     if current_chunk is not None:
                         chunks.append(current_chunk)
-                    stem = (
-                        q_match.group(2) if has_keyword else (q_match.group(4) or "")
-                    ).strip()
                     _, _, stem_bold = _line_format_stats(item)
+                    low_prefix = stripped.lower()
+                    header_kind = (
+                        "bai"
+                        if low_prefix.startswith(("bài", "bai"))
+                        else ("cau" if has_keyword else "number")
+                    )
                     current_chunk = {
                         "stem_lines": [stem] if stem else [],
                         "stem_is_bold": stem_bold,
+                        "header_kind": header_kind,
                         "items": [],
                     }
                     continue
@@ -1090,7 +1223,7 @@ def parse_docx_bytes(filename: str, content_bytes: bytes) -> list[dict[str, Any]
     parsed_questions: list[dict[str, Any]] = []
     for chunk in chunks:
         finalized = _finalize_chunk(chunk, filename)
-        if finalized is not None and str(finalized.get("content", "")).strip():
+        if _is_valid_finalized_question(finalized):
             parsed_questions.append(finalized)
 
     return parsed_questions

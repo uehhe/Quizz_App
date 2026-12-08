@@ -462,6 +462,11 @@ async def import_questions_from_excel(
         db.add(q)
         created_models.append(q)
 
+    db.flush()
+    if quiz.description:
+        total_in_quiz = db.query(func.count(Question.id)).filter(Question.quiz_id == quiz.id).scalar() or 0
+        quiz.description = _sync_auto_docx_description(quiz.description, int(total_in_quiz))
+
     db.commit()
     for q in created_models:
         db.refresh(q)

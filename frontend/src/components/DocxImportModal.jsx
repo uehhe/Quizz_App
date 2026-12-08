@@ -437,9 +437,9 @@ export default function DocxImportModal({
     setIsParsing(true);
     try {
       const result = await api.previewDocxImport(selectedFiles);
-      const indexed = (result.questions || []).map((q, idx) =>
-        normalizeParsedQuestion(q, idx)
-      );
+      const indexed = (result.questions || [])
+        .filter((q) => String(q?.content || '').trim().length > 0)
+        .map((q, idx) => normalizeParsedQuestion(q, idx));
 
       setQuestions(indexed);
       setFileSummaries(result.file_summaries || []);

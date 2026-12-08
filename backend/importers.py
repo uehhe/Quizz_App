@@ -282,6 +282,27 @@ def _format_validation_error(err: ValidationError) -> str:
     return "; ".join(messages)
 
 
+def _is_noise_or_note_row(row_dict: dict[str, Any]) -> bool:
+    """Ignore completely blank, separator, or footer note/summary rows that contain no question content."""
+    normalized = {
+        str(k).strip().lower(): ("" if v is None else str(v).strip())
+        for k, v in row_dict.items()
+        if k is not None and str(k).strip()
+    }
+    if not any(normalized.values()):
+        return True
+
+    content = normalized.get("content") or ""
+    if content:
+        return False
+
+    non_empty_vals = [v for v in normalized.values() if v]
+    first_val = non_empty_vals[0].lower()
+    if first_val.startswith(("#", "---", "===", "___", "ghi chú", "lưu ý", "chú ý", "tổng", "hết", "trang ")):
+        return True
+    return False
+
+
 def parse_excel_or_csv(filename: str, content: bytes) -> tuple[list[QuestionCreate], list[str]]:
     lower_name = (filename or "").lower()
     raw_rows: list[tuple[int, dict[str, Any]]] = []
@@ -301,6 +322,8 @@ def parse_excel_or_csv(filename: str, content: bytes) -> tuple[list[QuestionCrea
                 for i in range(len(headers))
                 if headers[i]
             }
+            if _is_noise_or_note_row(row_dict):
+                continue
             raw_rows.append((row_num, row_dict))
 
     elif lower_name.endswith(".csv"):
@@ -324,7 +347,7 @@ def parse_excel_or_csv(filename: str, content: bytes) -> tuple[list[QuestionCrea
         if not reader.fieldnames:
             return [], ["File CSV không có dòng tiêu đề."]
         for row_num, row_dict in enumerate(reader, start=2):
-            if not any(v is not None and str(v).strip() for v in row_dict.values()):
+            if _is_noise_or_note_row(row_dict):
                 continue
             raw_rows.append((row_num, row_dict))
     else:
