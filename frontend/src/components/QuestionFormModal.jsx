@@ -384,6 +384,7 @@ export default function QuestionFormModal({
   // --- Submit & validation ---
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (isSaving) return;
     setError('');
 
     const trimmedContent = form.content.trim();

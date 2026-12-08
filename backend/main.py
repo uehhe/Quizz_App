@@ -2,6 +2,7 @@ import hmac
 import io
 import json
 import os
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -545,6 +546,17 @@ async def preview_docx_import(
     )
 
 
+AUTO_DOCX_DESC_COUNT_RE = re.compile(
+    r"(Nhập trực tiếp từ \d+ file Word \()\d+( câu hỏi\))"
+)
+
+
+def _sync_auto_docx_description(description: str, exact_count: int) -> str:
+    if not description:
+        return description
+    return AUTO_DOCX_DESC_COUNT_RE.sub(rf"\g<1>{exact_count}\g<2>", description)
+
+
 @app.post(
     "/api/quizzes/import-docx",
     response_model=DocxImportSaveResponseOut,
@@ -563,9 +575,13 @@ def save_docx_imported_quiz(
                 detail="Không tìm thấy bộ đề cần thêm câu hỏi.",
             )
     else:
+        synced_desc = _sync_auto_docx_description(
+            payload.description,
+            len(payload.questions),
+        )
         quiz = Quiz(
             title=payload.title or "Bộ đề nhập từ Word",
-            description=payload.description,
+            description=synced_desc,
             settings_json=payload.settings_json.model_dump(),
         )
         db.add(quiz)
@@ -584,6 +600,11 @@ def save_docx_imported_quiz(
         )
         db.add(q)
         created_questions.append(q)
+
+    db.flush()
+    if not created_new and quiz.description:
+        total_in_quiz = db.query(func.count(Question.id)).filter(Question.quiz_id == quiz.id).scalar() or 0
+        quiz.description = _sync_auto_docx_description(quiz.description, int(total_in_quiz))
 
     db.commit()
     db.refresh(quiz)

@@ -1090,7 +1090,7 @@ def parse_docx_bytes(filename: str, content_bytes: bytes) -> list[dict[str, Any]
     parsed_questions: list[dict[str, Any]] = []
     for chunk in chunks:
         finalized = _finalize_chunk(chunk, filename)
-        if finalized is not None:
+        if finalized is not None and str(finalized.get("content", "")).strip():
             parsed_questions.append(finalized)
 
     return parsed_questions

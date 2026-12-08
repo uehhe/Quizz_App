@@ -28,6 +28,8 @@ export default function EditorPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const fileInputRef = useRef(null);
+  const isSavingQuizRef = useRef(false);
+  const isSavingQuestionRef = useRef(false);
 
   const [quiz, setQuiz] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -85,6 +87,7 @@ export default function EditorPage() {
 
   const handleSaveQuizMeta = async (e) => {
     e.preventDefault();
+    if (isSavingQuizRef.current) return;
     setSaveError('');
     setSaveNotice('');
 
@@ -93,6 +96,7 @@ export default function EditorPage() {
       return;
     }
 
+    isSavingQuizRef.current = true;
     setIsSavingQuiz(true);
     try {
       const updated = await api.updateQuiz(id, {
@@ -101,11 +105,14 @@ export default function EditorPage() {
         settings_json: settings,
       });
       setQuiz(updated);
+      setTitle(updated.title || '');
+      setDescription(updated.description || '');
       setSaveNotice('Đã lưu thông tin và cài đặt bộ đề.');
       setTimeout(() => setSaveNotice(''), 3000);
     } catch (err) {
       setSaveError(err.message || 'Không thể lưu thay đổi.');
     } finally {
+      isSavingQuizRef.current = false;
       setIsSavingQuiz(false);
     }
   };
@@ -125,7 +132,7 @@ export default function EditorPage() {
       const result = await api.importExcel(id, file);
       setQuiz((prev) => ({
         ...prev,
-        questions: [...(prev.questions || []), ...(result.questions || [])],
+        questions: mergeUniqueQuestions(prev.questions, result.questions || []),
       }));
       setImportFeedback({
         type: 'success',
@@ -155,7 +162,17 @@ export default function EditorPage() {
     setIsQuestionModalOpen(true);
   };
 
+  const mergeUniqueQuestions = (existing = [], incoming = []) => {
+    const byId = new Map(existing.map((q) => [q.id, q]));
+    for (const q of incoming) {
+      byId.set(q.id, q);
+    }
+    return Array.from(byId.values());
+  };
+
   const handleSaveQuestion = async (payload) => {
+    if (isSavingQuestionRef.current) return;
+    isSavingQuestionRef.current = true;
     setIsSavingQuestion(true);
     try {
       if (editingQuestion) {
@@ -168,12 +185,13 @@ export default function EditorPage() {
         const created = await api.createQuestion(id, payload);
         setQuiz((prev) => ({
           ...prev,
-          questions: [...prev.questions, created],
+          questions: mergeUniqueQuestions(prev.questions, [created]),
         }));
       }
       setIsQuestionModalOpen(false);
       setEditingQuestion(null);
     } finally {
+      isSavingQuestionRef.current = false;
       setIsSavingQuestion(false);
     }
   };
@@ -561,12 +579,18 @@ export default function EditorPage() {
         mode="append"
         quizId={quiz.id}
         quizTitle={quiz.title}
-        onSuccess={(saved) => {
+        onSuccess={async (saved) => {
           setIsDocxImportOpen(false);
-          setQuiz((prev) => ({
-            ...prev,
-            questions: [...(prev.questions || []), ...(saved.questions || [])],
-          }));
+          try {
+            const refreshed = await api.getQuiz(id);
+            setQuiz(refreshed);
+            setDescription(refreshed.description || '');
+          } catch {
+            setQuiz((prev) => ({
+              ...prev,
+              questions: mergeUniqueQuestions(prev.questions, saved.questions || []),
+            }));
+          }
           setImportFeedback({
             type: 'success',
             message: `Đã import thành công ${saved.imported_count} câu hỏi từ file Word (.docx) vào bộ đề.`,

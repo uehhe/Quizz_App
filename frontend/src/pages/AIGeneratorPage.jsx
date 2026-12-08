@@ -34,6 +34,7 @@ const API_KEY_STORAGE_KEY = 'quiz_studio_gemini_api_key';
 export default function AIGeneratorPage() {
   const navigate = useNavigate();
   const fileInputRef = useRef(null);
+  const isSavingQuizRef = useRef(false);
 
   // Gemini API Key (saved in localStorage)
   const [apiKey, setApiKey] = useState(
@@ -168,6 +169,7 @@ export default function AIGeneratorPage() {
   };
 
   const handleSaveAsQuiz = async () => {
+    if (isSavingQuizRef.current) return;
     setSaveError('');
     if (!quizTitle.trim()) {
       setSaveError('Vui lòng nhập tên bộ đề trước khi lưu.');
@@ -178,6 +180,7 @@ export default function AIGeneratorPage() {
       return;
     }
 
+    isSavingQuizRef.current = true;
     setIsSavingQuiz(true);
     try {
       const createdQuiz = await api.createQuiz({
@@ -190,6 +193,7 @@ export default function AIGeneratorPage() {
     } catch (err) {
       setSaveError(err.message || 'Không thể lưu bộ đề.');
     } finally {
+      isSavingQuizRef.current = false;
       setIsSavingQuiz(false);
     }
   };

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   BookOpen,
@@ -43,6 +43,7 @@ export default function HomePage() {
   const [createSettings, setCreateSettings] = useState(DEFAULT_SETTINGS);
   const [createError, setCreateError] = useState('');
   const [isCreating, setIsCreating] = useState(false);
+  const isCreatingRef = useRef(false);
 
   // Delete modal state
   const [quizToDelete, setQuizToDelete] = useState(null);
@@ -98,12 +99,14 @@ export default function HomePage() {
 
   const handleCreateQuiz = async (e) => {
     e.preventDefault();
+    if (isCreatingRef.current) return;
     setCreateError('');
     if (!createTitle.trim()) {
       setCreateError('Vui lòng nhập tên bộ đề.');
       return;
     }
 
+    isCreatingRef.current = true;
     setIsCreating(true);
     try {
       const created = await api.createQuiz({
@@ -116,6 +119,7 @@ export default function HomePage() {
     } catch (err) {
       setCreateError(err.message || 'Không thể tạo bộ đề mới.');
     } finally {
+      isCreatingRef.current = false;
       setIsCreating(false);
     }
   };

@@ -180,54 +180,26 @@ SAMPLE_QUIZ = {
 
 
 def seed_database(db: Session) -> dict[str, int]:
-    """Seed initial sample quiz or safely append the 4 new question types if missing.
+    """Seed initial sample quiz ONLY when the database has no quizzes yet.
 
-    Returns counts of created quizzes and questions.
+    Never mutates or injects sample questions into any existing quiz on restart.
     """
     existing_count = db.query(Quiz).count()
-    if existing_count == 0:
-        quiz = Quiz(
-            title=SAMPLE_QUIZ["title"],
-            description=SAMPLE_QUIZ["description"],
-            settings_json=SAMPLE_QUIZ["settings_json"],
-        )
-        db.add(quiz)
-        db.flush()
-
-        for q in SAMPLE_QUIZ["questions"]:
-            db.add(
-                Question(
-                    quiz_id=quiz.id,
-                    type=q["type"],
-                    content=q["content"],
-                    time_limit=q["time_limit"],
-                    explanation=q["explanation"],
-                    data_json=q["data_json"],
-                )
-            )
-
-        db.commit()
-        return {"quizzes_added": 1, "questions_added": len(SAMPLE_QUIZ["questions"])}
-
-    # Existing DB: safely append missing new question types (fill_blank, match, reorder, drag_drop)
-    existing_types = {row[0] for row in db.query(Question.type).distinct().all()}
-    missing_samples = [
-        q for q in NEW_TYPE_SAMPLE_QUESTIONS if q["type"] not in existing_types
-    ]
-    if not missing_samples:
+    if existing_count > 0:
         return {"quizzes_added": 0, "questions_added": 0}
 
-    target_quiz = (
-        db.query(Quiz).filter(Quiz.title == SAMPLE_QUIZ["title"]).first()
-        or db.query(Quiz).order_by(Quiz.id.asc()).first()
+    quiz = Quiz(
+        title=SAMPLE_QUIZ["title"],
+        description=SAMPLE_QUIZ["description"],
+        settings_json=SAMPLE_QUIZ["settings_json"],
     )
-    if not target_quiz:
-        return {"quizzes_added": 0, "questions_added": 0}
+    db.add(quiz)
+    db.flush()
 
-    for q in missing_samples:
+    for q in SAMPLE_QUIZ["questions"]:
         db.add(
             Question(
-                quiz_id=target_quiz.id,
+                quiz_id=quiz.id,
                 type=q["type"],
                 content=q["content"],
                 time_limit=q["time_limit"],
@@ -236,11 +208,8 @@ def seed_database(db: Session) -> dict[str, int]:
             )
         )
 
-    if target_quiz.title == SAMPLE_QUIZ["title"] and "5 câu hỏi" in target_quiz.description:
-        target_quiz.description = SAMPLE_QUIZ["description"]
-
     db.commit()
-    return {"quizzes_added": 0, "questions_added": len(missing_samples)}
+    return {"quizzes_added": 1, "questions_added": len(SAMPLE_QUIZ["questions"])}
 
 
 def main():
@@ -250,14 +219,10 @@ def main():
         result = seed_database(db)
         if result["quizzes_added"] > 0:
             print(
-                f"Seeded {result['quizzes_added']} sample quiz with {result['questions_added']} questions into quiz.db."
-            )
-        elif result["questions_added"] > 0:
-            print(
-                f"Appended {result['questions_added']} new sample question(s) for the 4 new types into quiz.db."
+                f"Seeded {result['quizzes_added']} sample quiz with {result['questions_added']} questions into database."
             )
         else:
-            print("Database already contains all sample question types; skipping seed.")
+            print("Database already contains quizzes; skipping seed.")
     finally:
         db.close()
 

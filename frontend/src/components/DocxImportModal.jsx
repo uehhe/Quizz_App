@@ -347,6 +347,8 @@ export default function DocxImportModal({
   onClose,
 }) {
   const fileInputRef = useRef(null);
+  const isSavingRef = useRef(false);
+  const isAutoDescriptionRef = useRef(true);
 
   const [step, setStep] = useState('upload');
   const [selectedFiles, setSelectedFiles] = useState([]);
@@ -374,6 +376,8 @@ export default function DocxImportModal({
       setNewQuizTitle('');
       setNewQuizDescription('');
       setIsSaving(false);
+      isSavingRef.current = false;
+      isAutoDescriptionRef.current = true;
     }
   }, [isOpen]);
 
@@ -447,6 +451,7 @@ export default function DocxImportModal({
             ? stripExtension(selectedFiles[0].name)
             : `${stripExtension(selectedFiles[0].name)} (+${selectedFiles.length - 1} file)`;
         setNewQuizTitle(defaultName || 'Bộ đề nhập từ Word');
+        isAutoDescriptionRef.current = true;
         setNewQuizDescription(
           `Nhập trực tiếp từ ${selectedFiles.length} file Word (${indexed.length} câu hỏi).`
         );
@@ -782,7 +787,15 @@ export default function DocxImportModal({
   };
 
   const handleDeleteQuestion = (localId) => {
-    setQuestions((prev) => prev.filter((q) => q._localId !== localId));
+    setQuestions((prev) => {
+      const next = prev.filter((q) => q._localId !== localId);
+      if (mode === 'create' && isAutoDescriptionRef.current) {
+        setNewQuizDescription(
+          `Nhập trực tiếp từ ${selectedFiles.length} file Word (${next.length} câu hỏi).`
+        );
+      }
+      return next;
+    });
   };
 
   const unresolvedCount = useMemo(
@@ -797,6 +810,7 @@ export default function DocxImportModal({
   }, [questions, onlyNeedsReview]);
 
   const handleSaveImported = async () => {
+    if (isSavingRef.current) return;
     setError('');
 
     if (questions.length === 0) {
@@ -948,14 +962,20 @@ export default function DocxImportModal({
       }
     }
 
+    isSavingRef.current = true;
     setIsSaving(true);
     try {
+      const syncedDescription =
+        mode === 'create' && isAutoDescriptionRef.current
+          ? `Nhập trực tiếp từ ${selectedFiles.length} file Word (${formattedQuestions.length} câu hỏi).`
+          : newQuizDescription.trim();
+
       const payload = {
         ...(mode === 'append'
           ? { quiz_id: Number(quizId) }
           : {
               title: newQuizTitle.trim(),
-              description: newQuizDescription.trim(),
+              description: syncedDescription,
               settings_json: {
                 shuffle_questions: false,
                 shuffle_options: false,
@@ -970,6 +990,7 @@ export default function DocxImportModal({
     } catch (err) {
       setError(err.message || 'Không thể lưu bộ đề từ file Word.');
     } finally {
+      isSavingRef.current = false;
       setIsSaving(false);
     }
   };
@@ -1195,7 +1216,10 @@ export default function DocxImportModal({
                     <input
                       type="text"
                       value={newQuizDescription}
-                      onChange={(e) => setNewQuizDescription(e.target.value)}
+                      onChange={(e) => {
+                        isAutoDescriptionRef.current = false;
+                        setNewQuizDescription(e.target.value);
+                      }}
                       placeholder="Mô tả bộ đề..."
                       className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
                     />
