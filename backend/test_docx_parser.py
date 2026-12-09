@@ -242,6 +242,34 @@ def build_sample_test_docx() -> bytes:
     tbl_col_single.cell(1, 0).text = "Thẻ A1"
     tbl_col_single.cell(1, 1).text = "Thẻ B1"
 
+    # Case 21 (Dạng B1b - Câu 35 mẫu: Bảng 1x2, 1 chỗ trống _________, ô phải có dấu phẩy giữ nguyên + distractors)
+    doc.add_paragraph("Câu 35: Kéo/thả đáp án thích hợp vào chỗ trống:")
+    doc.add_paragraph(
+        "Hòa bình, hữu nghị    Độc lập, tự do    Ấm no, hạnh phúc    Thống nhất, toàn vẹn"
+    )
+    tbl_1x2_one = doc.add_table(rows=1, cols=2)
+    tbl_1x2_one.cell(0, 0).text = '"Không có gì quý hơn _________."'
+    _set_red_cell(tbl_1x2_one.cell(0, 1), "Độc lập, tự do")
+
+    # Case 22 (Dạng B1b - Câu 36 mẫu: Bảng 1x2, 2 chỗ trống _________, ô phải phân tách bằng dấu phẩy + distractors Tab)
+    doc.add_paragraph("Câu 36: Kéo/thả các từ thích hợp vào chỗ trống:")
+    doc.add_paragraph("Cút\tNhào\tĐánh\tThắng\tChạy")
+    tbl_1x2_two = doc.add_table(rows=1, cols=2)
+    tbl_1x2_two.cell(0, 0).text = '"Đánh cho Mỹ _________, đánh cho ngụy _________."'
+    _set_red_cell(tbl_1x2_two.cell(0, 1), "Cút, nhào")
+
+    # Case 23 (Dạng B1b - Biến thể bảng 1x2 với 2 chỗ trống, ô phải xuống dòng riêng cho từng đáp án)
+    doc.add_paragraph("Câu 37: Điền các cụm từ thích hợp vào chỗ trống:")
+    tbl_1x2_lines = doc.add_table(rows=1, cols=2)
+    tbl_1x2_lines.cell(0, 0).text = "Mục tiêu thứ nhất là _________ và mục tiêu thứ hai là _________."
+    c_right = tbl_1x2_lines.cell(0, 1)
+    c_right.text = ""
+    r_a = c_right.paragraphs[0].add_run("Độc lập, tự do")
+    r_a.font.color.rgb = RGBColor(0xDC, 0x26, 0x26)
+    p_b = c_right.add_paragraph()
+    r_b = p_b.add_run("Hòa bình, hữu nghị")
+    r_b.font.color.rgb = RGBColor(0xDC, 0x26, 0x26)
+
     # Realistic footer & end-of-file noise (MUST NOT become phantom questions or corrupt last question!)
     doc.add_paragraph("----------")
     doc.add_paragraph("--- HẾT ---")
@@ -259,7 +287,7 @@ def run_tests():
     raw_docx = build_sample_test_docx()
     questions = parse_docx_bytes("de_cuong_mau.docx", raw_docx)
 
-    assert len(questions) == 20, f"Expected 20 questions, got {len(questions)}"
+    assert len(questions) == 23, f"Expected 23 questions, got {len(questions)}"
 
     # Verify MCQ/Checkbox cases (indices 0..8, 10, 11)
     mcq_checks = [
@@ -404,9 +432,63 @@ def run_tests():
     assert d24["groups"] == [[0], [1]]
     print(f"  [PASS] Dạng B2 (Câu 24 - từ khóa 'vào cột'): drag_drop -> blanks={d24['blanks']}, groups={d24['groups']}")
 
+    # Verify Dạng B1b (Câu 35, index 20): 1x2 table, 1 blank -> keep comma intact + distractors
+    q35 = questions[20]
+    assert q35["type"] == "drag_drop", f"Expected drag_drop, got {q35['type']}"
+    assert q35["needs_review"] is False
+    d35 = q35["data_json"]
+    assert d35["template"] == '"Không có gì quý hơn {{0}}."', f"Got q35 template: {d35['template']}"
+    assert d35["blanks"] == ["Độc lập, tự do"], f"Got q35 blanks: {d35['blanks']}"
+    assert d35["distractors"] == [
+        "Hòa bình, hữu nghị",
+        "Ấm no, hạnh phúc",
+        "Thống nhất, toàn vẹn",
+    ], f"Got q35 distractors: {d35['distractors']}"
+    QuestionCreate(
+        type=q35["type"],
+        content=q35["content"],
+        time_limit=q35["time_limit"],
+        explanation=q35["explanation"],
+        data_json=q35["data_json"],
+    )
+    print(f"  [PASS] Dạng B1b (Câu 35 - 1x2 1 chỗ trống): drag_drop -> blanks={d35['blanks']}, distractors={d35['distractors']}")
+
+    # Verify Dạng B1b (Câu 36, index 21): 1x2 table, 2 blanks -> split comma + Tab distractors
+    q36 = questions[21]
+    assert q36["type"] == "drag_drop", f"Expected drag_drop, got {q36['type']}"
+    assert q36["needs_review"] is False
+    d36 = q36["data_json"]
+    assert d36["template"] == '"Đánh cho Mỹ {{0}}, đánh cho ngụy {{1}}."', f"Got q36 template: {d36['template']}"
+    assert d36["blanks"] == ["Cút", "nhào"], f"Got q36 blanks: {d36['blanks']}"
+    assert d36["distractors"] == ["Đánh", "Thắng", "Chạy"], f"Got q36 distractors: {d36['distractors']}"
+    QuestionCreate(
+        type=q36["type"],
+        content=q36["content"],
+        time_limit=q36["time_limit"],
+        explanation=q36["explanation"],
+        data_json=q36["data_json"],
+    )
+    print(f"  [PASS] Dạng B1b (Câu 36 - 1x2 2 chỗ trống dấu phẩy): drag_drop -> blanks={d36['blanks']}, distractors={d36['distractors']}")
+
+    # Verify Dạng B1b (Câu 37, index 22): 1x2 table, 2 blanks -> 2 paragraphs in right cell
+    q37 = questions[22]
+    assert q37["type"] == "drag_drop", f"Expected drag_drop, got {q37['type']}"
+    assert q37["needs_review"] is False
+    d37 = q37["data_json"]
+    assert d37["blanks"] == ["Độc lập, tự do", "Hòa bình, hữu nghị"], f"Got q37 blanks: {d37['blanks']}"
+    assert d37["distractors"] == []
+    QuestionCreate(
+        type=q37["type"],
+        content=q37["content"],
+        time_limit=q37["time_limit"],
+        explanation=q37["explanation"],
+        data_json=q37["data_json"],
+    )
+    print(f"  [PASS] Dạng B1b (Câu 37 - 1x2 2 chỗ trống xuống dòng): drag_drop -> blanks={d37['blanks']}")
+
     print("  [PASS] Noise filter: headers, 'BÀI 1:' title, red 'Lưu ý:', 'Trang 1/4', 'PHẦN II', '--- HẾT ---', footer notes all cleanly ignored!")
 
-    print("\nALL 20 DOCX PARSER TEST CASES (INCLUDING MULTI-LINE COLUMN DRAG-DROP & NOISE FILTERING) PASSED 100%!")
+    print("\nALL 23 DOCX PARSER TEST CASES (INCLUDING 1x2 TABLES, MULTI-LINE COLUMN DRAG-DROP & NOISE FILTERING) PASSED 100%!")
 
 
 if __name__ == "__main__":

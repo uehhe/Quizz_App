@@ -51,6 +51,8 @@ NUMBERED_STATEMENT_RE = re.compile(r"^\s*(?:(\d+)|([a-hA-H]))\s*[.)](?!\d)\s*(.+
 
 # Dạng B: Drag-drop placeholder patterns: ___(1)___, _(1)_, ___( 2 )___, ___1___
 DRAG_PLACEHOLDER_RE = re.compile(r"_{1,}\s*\(\s*(\d+)\s*\)\s*_{1,}|_{2,}\s*(\d+)\s*_{2,}")
+TABLE_1X2_BLANK_RE = re.compile(r"_{1,}\s*\(\s*\d+\s*\)\s*_{1,}|_{3,}")
+RIGHT_ANSWER_NUM_PREFIX_RE = re.compile(r"^\s*(?:\(\s*\d+\s*\)|\d+\s*[.):])\s*")
 TABLE_SLOT_NUM_RE = re.compile(r"^\s*(?:ô\s*trống|vị\s*trí|chỗ\s*trống)?\s*\(?\s*(\d+)\s*\)?\s*[:.]?\s*$", re.IGNORECASE)
 
 # Dạng C: Match prompt hints & distractor label prefix
@@ -620,6 +622,170 @@ def _try_parse_drag_drop_chunk(
     distractors = _extract_distractor_tokens(middle_lines, exclude_lower=blanks_lower)
 
     content = "\n".join(intro_lines).strip() or "Kéo thả các phương án thích hợp vào chỗ trống:"
+    needs_review = len(blanks) == 0 or any(not b for b in blanks)
+
+    return {
+        "type": "drag_drop",
+        "content": content,
+        "time_limit": 0,
+        "explanation": "\n".join(explanation_lines).strip(),
+        "data_json": {
+            "template": converted_template,
+            "blanks": blanks,
+            "distractors": distractors,
+        },
+        "needs_review": needs_review,
+        "detection_method": "table_drag_drop" if not needs_review else "none",
+        "source_file": source_file,
+    }
+
+
+def _is_1x2_fill_table(tbl: TableBlock) -> bool:
+    """Check if a table is a 1-row x 2-column fill/drag-drop table (left cell has ___ blanks, right cell has answers)."""
+    if len(tbl.rows) != 1 or len(tbl.rows[0]) != 2:
+        return False
+    if _is_mcq_options_table(tbl):
+        return False
+    left_cell = tbl.rows[0][0].strip()
+    return bool(left_cell and TABLE_1X2_BLANK_RE.search(left_cell))
+
+
+def _parse_1x2_right_answers(right_lines: list[str], blank_count: int) -> list[str]:
+    """Extract answers from the right cell of a 1x2 fill-in-the-blank table.
+
+    - 1 blank: preserve entire right cell intact (do NOT split on commas, e.g. 'Độc lập, tự do').
+    - 2+ blanks: prefer exact line-per-blank if line count matches, otherwise split by ',' (or ';' / newline).
+    """
+    cleaned_lines = [
+        _clean_cell_answer_line(ln)
+        for ln in right_lines
+        if _clean_cell_answer_line(ln)
+    ]
+    if blank_count <= 0:
+        return []
+
+    if blank_count == 1:
+        full_answer = " ".join(cleaned_lines).strip()
+        full_answer = RIGHT_ANSWER_NUM_PREFIX_RE.sub("", full_answer).strip()
+        return [full_answer] if full_answer else [""]
+
+    stripped_lines = [
+        RIGHT_ANSWER_NUM_PREFIX_RE.sub("", ln).strip()
+        for ln in cleaned_lines
+        if RIGHT_ANSWER_NUM_PREFIX_RE.sub("", ln).strip()
+    ]
+    if len(stripped_lines) == blank_count:
+        return stripped_lines
+
+    # Split by comma first (e.g. "Cút, nhào" -> ["Cút", "nhào"])
+    comma_parts: list[str] = []
+    for ln in cleaned_lines:
+        for part in ln.split(","):
+            val = RIGHT_ANSWER_NUM_PREFIX_RE.sub("", part.strip()).strip()
+            if val:
+                comma_parts.append(val)
+
+    if len(comma_parts) < blank_count:
+        semi_parts: list[str] = []
+        for ln in cleaned_lines:
+            for part in re.split(r"[,;/]", ln):
+                val = RIGHT_ANSWER_NUM_PREFIX_RE.sub("", part.strip()).strip()
+                if val:
+                    semi_parts.append(val)
+        if len(semi_parts) > len(comma_parts):
+            comma_parts = semi_parts
+
+    if len(comma_parts) >= blank_count:
+        return comma_parts[:blank_count]
+
+    # Pad missing slots with "" so Preview flags needs_review instead of dropping the question
+    return comma_parts + [""] * (blank_count - len(comma_parts))
+
+
+def _try_parse_1x2_drag_drop_chunk(
+    stem_lines: list[str],
+    items: list[RichLine | TableBlock],
+    source_file: str,
+) -> dict[str, Any] | None:
+    """Dạng B1b: Điền từ / Kéo thả dùng bảng 1 hàng x 2 cột (trái: câu có ___, phải: đáp án) + distractors phía trên."""
+    table_idx = None
+    target_table: TableBlock | None = None
+    for idx, item in enumerate(items):
+        if isinstance(item, TableBlock) and _is_1x2_fill_table(item):
+            table_idx = idx
+            target_table = item
+            break
+
+    if target_table is None or table_idx is None:
+        return None
+
+    pre_lines_from_items: list[str] = []
+    explanation_lines: list[str] = []
+    in_explanation = False
+
+    for idx, item in enumerate(items):
+        if idx == table_idx:
+            continue
+        if isinstance(item, RichLine):
+            txt = item.text.strip()
+            if not txt:
+                continue
+            exp_m = EXPLANATION_RE.match(txt)
+            if exp_m:
+                in_explanation = True
+                if exp_m.group(1).strip():
+                    explanation_lines.append(exp_m.group(1).strip())
+                continue
+            if in_explanation:
+                explanation_lines.append(txt)
+                continue
+            if idx < table_idx:
+                pre_lines_from_items.append(txt)
+
+    left_lines = target_table.rows_lines[0][0] if target_table.rows_lines else [target_table.rows[0][0]]
+    right_lines = target_table.rows_lines[0][1] if target_table.rows_lines else [target_table.rows[0][1]]
+    raw_left = "\n".join(ln.strip() for ln in left_lines if ln.strip()).strip()
+
+    blank_counter = 0
+
+    def _replace_blank(_match: re.Match) -> str:
+        nonlocal blank_counter
+        token = f"{{{{{blank_counter}}}}}"
+        blank_counter += 1
+        return token
+
+    converted_template = TABLE_1X2_BLANK_RE.sub(_replace_blank, raw_left).strip()
+    if blank_counter == 0 or not converted_template:
+        return None
+
+    blanks = _parse_1x2_right_answers(right_lines, blank_counter)
+
+    # Separate prompt lines from distractor lines located between "Câu X:" and the 1x2 table
+    prompt_lines: list[str] = list(stem_lines)
+    distractor_lines: list[str] = []
+
+    for line_txt in pre_lines_from_items:
+        has_multi_sep = bool(re.search(r"(?:\t|\s{2,})", line_txt))
+        has_dist_prefix = bool(DISTRACTOR_PREFIX_RE.match(line_txt))
+        if has_multi_sep or has_dist_prefix:
+            distractor_lines.append(line_txt)
+            continue
+
+        if not prompt_lines:
+            prompt_lines.append(line_txt)
+        elif not distractor_lines and (
+            line_txt.endswith((":", "?", "."))
+            or bool(MATCH_KEYWORD_RE.search(line_txt))
+            or bool(DRAG_ACTION_KEYWORD_RE.search(line_txt))
+        ):
+            prompt_lines.append(line_txt)
+        else:
+            distractor_lines.append(line_txt)
+
+    exclude_lower = {b.lower() for b in blanks if b}
+    distractors = _extract_distractor_tokens(distractor_lines, exclude_lower=exclude_lower)
+
+    content = "\n".join(prompt_lines).strip() or "Kéo thả đáp án thích hợp vào chỗ trống:"
     needs_review = len(blanks) == 0 or any(not b for b in blanks)
 
     return {
@@ -1256,27 +1422,32 @@ def _finalize_chunk(chunk: dict[str, Any], source_file: str) -> dict[str, Any] |
     if parsed is not None:
         return parsed
 
-    # Priority 2: Dạng B2 (drag_drop into columns with multi-line/multi-paragraph table cells)
+    # Priority 2: Dạng B1b (1-row x 2-col table: left cell with ___ blanks, right cell with answer(s) + distractors above)
+    parsed = _try_parse_1x2_drag_drop_chunk(stem_lines, items, source_file)
+    if parsed is not None:
+        return parsed
+
+    # Priority 3: Dạng B2 (drag_drop into columns with multi-line/multi-paragraph table cells)
     parsed = _try_parse_column_drag_drop_chunk(stem_lines, items, source_file)
     if parsed is not None:
         return parsed
 
-    # Priority 3: Dạng C (match with 2-row table + optional distractors)
+    # Priority 4: Dạng C (match with 2-row table + optional distractors)
     parsed = _try_parse_match_chunk(stem_lines, items, source_file)
     if parsed is not None:
         return parsed
 
-    # Priority 4: Dạng A (true_false_group with 1., 2., 3., 4. + Đúng/Sai lines)
+    # Priority 5: Dạng A (true_false_group with 1., 2., 3., 4. + Đúng/Sai lines)
     parsed = _try_parse_true_false_group_chunk(stem_lines, items, source_file)
     if parsed is not None:
         return parsed
 
-    # Priority 5: Standard MCQ / Checkbox (A. B. C. D. + formatting/fallback)
+    # Priority 6: Standard MCQ / Checkbox (A. B. C. D. + formatting/fallback)
     parsed = _parse_mcq_chunk(stem_lines, items, source_file)
     if parsed is not None:
         return parsed
 
-    # Priority 6: Dạng D (fill_blank via Đáp án:/Trả lời: or formatted answer paragraph)
+    # Priority 7: Dạng D (fill_blank via Đáp án:/Trả lời: or formatted answer paragraph)
     return _try_parse_fill_blank_chunk(stem_lines, stem_is_bold, items, source_file, header_kind=header_kind)
 
 
@@ -1298,7 +1469,7 @@ def _chunk_looks_ready_for_bare_number_split(chunk: dict[str, Any], next_item: R
                 mcq_opt_count += sum(
                     1 for row in item.rows for cell in row if LINE_START_OPTION_RE.match(cell.strip())
                 )
-            elif len(item.rows) >= 2:
+            elif len(item.rows) >= 2 or _is_1x2_fill_table(item):
                 has_answer_table = True
         elif isinstance(item, RichLine):
             stripped = item.text.strip()
